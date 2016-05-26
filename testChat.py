@@ -1,5 +1,7 @@
 from chatbot import Chat,reflections
 pairs = (
+  (r'Please execute (.*)',
+  ( "[ls -l]",)),
   (r'Call me (.*)',
   ( "I will remember that {name:%1}",)),
   (r'what(\'s| is) my name',
