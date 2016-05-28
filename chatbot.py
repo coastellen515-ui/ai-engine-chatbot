@@ -7,7 +7,7 @@
 
 # Based on an Eliza implementation by Joe Strout <joe@strout.net>,
 # Jeff Epler <jepler@inetnebr.com> and Jez Higgins <jez@jezuk.co.uk>.
-from __future__ import print_function
+#from __future__ import print_function
 
 import re
 import random
@@ -52,13 +52,178 @@ class Chat(object):
         :param reflections: A mapping between first and second person expressions
         :rtype: None
         """
-
-        self._pairs = [(re.compile(x, re.IGNORECASE),y) for (x,y) in pairs]
+        self._pairs = []
+        for p in pairs:
+            x,y,z = (p[0],None,p[1]) if len(p)==2 else p[:3]
+            z=tuple((i,self._condition(i)) for i in z)
+            if y:
+                self._pairs.append((re.compile(x, re.IGNORECASE),re.compile(y, re.IGNORECASE),z))
+            else:
+                self._pairs.append((re.compile(x, re.IGNORECASE),y,z))
         self._reflections = reflections
         self._regex = self._compile_reflections()
         self._memory = {}
+        self.conversation = []
 
+    def _restructure(self,group,index=None):
+        if index==None:
+            toremove={}
+            allElem = list(group)
+            for i in group:
+                toremove[i]=set()
+                for j in group[i]:
+                    toremove[i].update(set(group[i]).intersection(group[j]))
+            for i in group:
+                for j in toremove[i]:
+                    group[i].remove(j)
+                    try: allElem.remove(j)
+                    except: pass
+            index = list(group)
+            toremove = [j for i in list(allElem) for j in group[i]]
+            for i in toremove:
+                try: allElem.remove(i)
+                except: pass
+        else:
+            allElem = list(index)
+        while index:
+            i = index.pop()
+            if type(group[i])==list:
+                group[i] = self._restructure(dict(group),group[i])
+                for j in list(group[i]):
+                    try: index.remove(j)
+                    except: pass
+        return {i:group[i] for i in allElem}
+        
+    def _subAction(self,group,start_end_pair,action):
+        return {i:{
+                    "action":action[i],
+                    "start":start_end_pair[i][0],
+                    "end":start_end_pair[i][1],
+                    "child":self._subAction(group[i],start_end_pair,action)
+                  } for i in group}
+    
+    def _getWithin(self,group,index):
+        i=0
+        orderedGroup = []
+        while i<len(index):
+            if group[index[i]]["action"]=="if":
+                group[index[i]]["within"]=[]
+                orderedGroup.append(group[index[i]])
+                i+=1
+                startIF = True 
+                while startIF:
+                    if i>=len(index):
+                        raise SyntaxError("If not closed in Conditional statement")
+                    if group[index[i]]["action"]=="elif":
+                        group[index[i]]["within"]=[]
+                        orderedGroup.append(group[index[i]])
+                        i+=1
+                    if group[index[i]]["action"]=="else":
+                        group[index[i]]["within"]=[]
+                        orderedGroup.append(group[index[i]])
+                        i+=1
+                    elif group[index[i]]["action"]=="endif":
+                        group[index[i]]["within"]=[]
+                        orderedGroup.append(group[index[i]])
+                        i+=1
+                        startIF= False
+                    else:
+                        pos,within = self._getWithin(group,index[i:])
+                        group[index[i-1]]["within"].append(within)
+                        for i in range(i,pos):
+                            del group[index[i]]
+                        i=pos
+            #elif group[index[i]]["action"]=="for":
+            #    group[index[i]]["within"]=[]
+            #    orderedGroup.append(group[index[i]])
+            #    i+=1
+            #    startFor = True
+            #    while startFor:
+            #        if i>=len(index):
+            #            raise SyntaxError("for not closed in Conditional statement")
+            #        if group[index[i]]["action"]=="endfor":
+            #            i+=1
+            #            startFor = False
+            #        else:
+            #            pos,within = self._getWithin(group,index[i:])
+            #            group[index[i-1]]["within"].append(within)
+            #            for i in range(i,pos):
+            #                del group[index[i]]
+            #            i=pos
+            #elif group[index[i]]["action"]=="while":
+            #    group[index[i]]["within"]=[]
+            #    orderedGroup.append(group[index[i]])
+            #    i+=1
+            #    startwhile = True
+            #    while startFor:
+            #        if i>=len(index):
+            #            raise SyntaxError("while not closed in Conditional statement")
+            #        if group[index[i]]["action"]=="endwhile":
+            #            i+=1
+            #            startFor = False
+            #        else:
+            #            pos,within = self._getWithin(group,index[i:])
+            #            group[index[i-1]]["within"].append(within)
+            #            for i in range(i,pos):
+            #                del group[index[i]]
+            #            i=pos       
+            #elif group[index[i]]["action"]=="split":
+            #    orderedGroup.append(group[index[i]])
+            #    i+=1
+            #elif group[index[i]]["action"]=="=":
+            #    orderedGroup.append(group[index[i]])
+            #    i+=1
+            else:
+                return i,orderedGroup
+        return i,orderedGroup
+                
+    def _setwithin(self,group):
+        for i in group:
+            if group[i]["child"]:
+                group[i]["child"] = self._setwithin(group[i]["child"])
+        index = list(group)
+        index.sort(lambda x,y: cmp(group[x]["start"],group[y]["start"]))
+        pos,orderedGroup = self._getWithin(group,index)
+        if pos<len(index):
+            raise SyntaxError("in valid statement")
+        return orderedGroup
+    
+    def _inherit(self,start_end_pair,action):
+        group = {}
+        for i in range(len(start_end_pair)):
+            group[i] = []
+            for j in range(len(start_end_pair)):
+                if start_end_pair[i][0]<start_end_pair[j][0] and start_end_pair[i][1]>start_end_pair[j][1]:
+                    group[i].append(j)
+        group = self._restructure(group)
+        group = self._subAction(group,start_end_pair,action)
+        return self._setwithin(group)
 
+    def _condition(self,response):
+        pos = [m.start(0) for m in re.finditer(r'{%|%}', response)]
+        newPos = [start for start in pos if (not start) or response[start-1]!="\\" ]
+        i=0
+        start_end_pair = []
+        while newPos:
+            for i in range(1,len(newPos)):
+                if response[newPos[i]+1] == "}":
+                    break
+            if response[newPos[i-1]] == "{":
+                end,start = newPos.pop(i),newPos.pop(i-1)+2
+                start_end_pair.append((start,end))
+            else:
+                raise SyntaxError("invalid syntax")
+        actions = []
+        for start,end in start_end_pair:
+            #statement = re.findall(r'^[\s\t]*(if|for|while|split|=|endif|endfor|endwhile|elif|else)[\s\t]+',response[start,end])
+            statement = re.findall(r'^[\s\t]*(if|endif|elif|else)[\s\t]+',response[start:end])
+            if statement:
+                actions.append(statement[0])
+            else:
+                raise SyntaxError("invalid statement '%s'" % response[start:end] )
+        group = self._inherit(start_end_pair,actions)
+        return group
+    
     def _compile_reflections(self):
         sorted_refl = sorted(self._reflections.keys(), key=len,
                 reverse=True)
@@ -164,9 +329,92 @@ class Chat(object):
             else:
                 raise SyntaxError("invalid syntax")
         return self._map(response).replace("\{","{").replace("\}","}")
-   
-    def _wildcards(self, response, match):
-        pos = response.find('%')
+    
+    def _checkIF(self,con):
+        con = self._eval(con)
+        pos = [(m.start(0),m.start(0),m.group(0)) for m in re.finditer(r'([\<\>!=]=|[\<\>]|&|\|)', con)]
+        if not pos:
+            return con.strip()
+        res = True
+        prevres = None
+        prevO = None
+        A = con[0:pos[0][0]].strip()
+        for j in  range(len(pos)):
+            s,e,o = pos[j]
+            if o=="|":
+                prevres = res if prevres == None else (prevres or res)
+            elif o=="|":
+                prevres = res if prevres == None else (prevres and res)
+            else:
+                try:
+                    B = con[e:pos[j+1][0]].strip()
+                except:
+                    B = con[e:].strip()
+                try:
+                    a = float(A)
+                    b = float(b)
+                except:
+                    a = A
+                    b = B
+                if o=="!=":
+                    res = (a!=b)
+                elif o=="==":
+                    res = (a==b)
+                elif o=="<=":
+                    res = (a<=b)
+                elif o=="<":
+                    res = (a<b)
+                elif o==">=":
+                    res = (a>=b)
+                elif o==">":
+                    res = (a>b)
+            A = B
+        return res
+    
+    def _checkAndEvalveCondition(self, response,condition,startIndex=0,endIndex=None):
+        finalResponse = ""
+        i=0
+        while i < len(condition):
+            pos =  condition[i]["start"]-2
+            finalResponse += self._eval(response[startIndex:pos])
+            if condition[i]["action"] == "if":
+                start = condition[i]["start"]+re.compile("([\s\t]*if[\s\t]+)").search(response[condition[i]["start"]:]).end(1)
+                end = condition[i]["end"]
+                check = True
+                matchedIndex = None
+                while check:
+                    con = self._checkAndEvalveCondition(response,condition[i]["child"],start,end)
+                    i+=1
+                    if self._checkIF(con):
+                        matchedIndex = i-1
+                        while condition[i]["action"] != "endif":
+                            i+=1
+                        check = False
+                    elif condition[i]["action"] == "else":
+                        matchedIndex = i
+                        while condition[i]["action"] != "endif":
+                            i+=1
+                        check = False                        
+                    elif condition[i]["action"] == "elif":
+                        start = condition[i]["start"]+re.compile("[\s\t]*elif[\s\t]+").search(response[condition[i]["start"]:]).end(0)
+                        end = condition[i]["end"]
+                finalResponse += self._checkAndEvalveCondition(
+                                        response,
+                                        condition[matchedIndex]["within"],
+                                        condition[matchedIndex]["end"]+2,
+                                        condition[matchedIndex+1]["start"]-2
+                                        ) if matchedIndex!=None else ""
+                i+=1
+            #elif condition[i]["action"] == "for":
+            #elif condition[i]["action"] == "split":
+            #elif condition[i]["action"] == "=":
+            startIndex = condition[i-1]["end"]+2
+        finalResponse += self._eval(response[startIndex:endIndex if endIndex != None else len(response)])
+        return finalResponse
+            
+    
+    def _wildcards(self, response, match, parentMatch):
+        response,condition =  response
         for m in re.finditer(r'%[0-9]+', response):
             start = m.start(0)
             end = m.end(0)            
@@ -174,7 +422,15 @@ class Chat(object):
             response = response[:start] + \
                 self._substitute(match.group(num)) + \
                 response[end:]
-        return self._eval(response)
+        if parentMatch!=None:
+            for m in re.finditer(r'%![0-9]+', response):
+                start = m.start(0)
+                end = m.end(0)            
+                num = int(response[start+2:end])
+                response = response[:start] + \
+                    self._substitute(parentMatch.group(num)) + \
+                    response[end:]
+        return self._checkAndEvalveCondition(response,condition)
 
     def respond(self, str):
         """
@@ -186,13 +442,13 @@ class Chat(object):
         """
 
         # check each pattern
-        for (pattern, response) in self._pairs:
+        for (pattern, parent, response) in self._pairs:
             match = pattern.match(str)
-
+            parentMatch = parent.match(self.conversation[-2]) if parent!=None else parent
             # did the pattern match?
-            if match:
+            if (parentMatch==None or parentMatch) and match:
                 resp = random.choice(response)    # pick a random response
-                resp = self._wildcards(resp, match) # process wildcards
+                resp = self._wildcards(resp, match, parentMatch) # process wildcards
 
                 # fix munged punctuation at the end
                 if resp[-2:] == '?.': resp = resp[:-2] + '.'
@@ -201,15 +457,20 @@ class Chat(object):
 
     # Hold a conversation with a chatbot
 
-    def converse(self, quit="quit"):
+    def converse(self,firstQuetion=None ,quit="quit"):
+        if firstQuetion!= None:
+            self.conversation.append(firstQuetion)
+            print firstQuetion
         input = ""
         while input != quit:
             input = quit
             try: input = compat.raw_input(">")
             except EOFError:
-                print(input)
+                print input
             if input:
+                self.conversation.append(input)
                 while input[-1] in "!.": input = input[:-1]
-                print(self.respond(input))
+                self.conversation.append(self.respond(input))
+                print self.conversation[-1]
 
 
