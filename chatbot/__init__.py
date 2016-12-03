@@ -595,8 +595,28 @@ class Chat(object):
         return tuple((self.__substituteInLearn(i, match, parentMatch,sessionID = sessionID) if type(i) in (tuple,list) else \
             (i if type(i) == dict else (self._wildcards((i,self._condition(i)), match, parentMatch,sessionID = sessionID) if i else i))) for i in pair)
   
-    # Hold a conversation with a chatbot
+    def save_template(self,filename):
+        with open(filename,"w") as template:
+            self.__genrate_and_wrie_template(template,self._pairs)
 
+    def __genrate_and_wrie_template(self,template,pairs):
+        for topic in self._pairs:
+            template.write("{% group "+topic+" %}")
+            for (pattern, parent, response,learn) in pairs[topic]:
+                template.write("{% block %}")
+                template.write("{% client %}"+pattern.pattern+"{% endclient %}")
+                if parent!=None:
+                    template.write("{% prev %}"+parent.pattern+"{% endprev %}")
+                for res in response:
+                    template.write("{% response %}"+res[0]+"{% response %}")
+                if learn:
+                    template.write("{% learn %}")
+                    self.__genrate_and_wrie_template(template,learn)
+                    template.write("{% endlearn %}")
+                template.write("{% endblock %}")
+            template.write("{% endgroup %}")
+                        
+    # Hold a conversation with a chatbot                                       
     def converse(self,firstQuestion=None ,quit="quit",sessionID = "general"):
         if firstQuestion!= None:
             self.conversation[sessionID].append(firstQuestion)
